@@ -38,6 +38,9 @@ export interface Database {
           name: string
           description: string | null
           created_by: string
+          is_private: boolean
+          is_hidden: boolean
+          password_hash: string | null
           created_at: string
           updated_at: string
         }
@@ -46,6 +49,9 @@ export interface Database {
           name: string
           description?: string | null
           created_by: string
+          is_private?: boolean
+          is_hidden?: boolean
+          password_hash?: string | null
           created_at?: string
           updated_at?: string
         }
@@ -54,6 +60,9 @@ export interface Database {
           name?: string
           description?: string | null
           created_by?: string
+          is_private?: boolean
+          is_hidden?: boolean
+          password_hash?: string | null
           created_at?: string
           updated_at?: string
         }

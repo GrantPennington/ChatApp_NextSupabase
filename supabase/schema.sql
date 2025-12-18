@@ -13,6 +13,9 @@ CREATE TABLE IF NOT EXISTS public.rooms (
     name TEXT NOT NULL,
     description TEXT,
     created_by UUID REFERENCES public.profiles(id) ON DELETE CASCADE NOT NULL,
+    is_private BOOLEAN DEFAULT false NOT NULL,
+    is_hidden BOOLEAN DEFAULT false NOT NULL,
+    password_hash TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
     updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL
 );
@@ -55,9 +58,22 @@ CREATE POLICY "Users can update own profile"
     USING (auth.uid() = id);
 
 -- Rooms policies
-CREATE POLICY "Rooms are viewable by everyone"
+CREATE POLICY "Rooms are viewable based on visibility"
     ON public.rooms FOR SELECT
-    USING (true);
+    USING (
+        -- Show public rooms to everyone
+        is_hidden = false
+        OR
+        -- Show rooms created by the user
+        created_by = auth.uid()
+        OR
+        -- Show hidden rooms only to members
+        EXISTS (
+            SELECT 1 FROM public.room_members
+            WHERE room_members.room_id = rooms.id
+            AND room_members.user_id = auth.uid()
+        )
+    );
 
 CREATE POLICY "Authenticated users can create rooms"
     ON public.rooms FOR INSERT
@@ -98,23 +114,36 @@ CREATE POLICY "Users can delete their own messages"
     USING (auth.uid() = user_id);
 
 -- Room members policies
-CREATE POLICY "Room members are viewable by room members"
+CREATE POLICY "Room members are viewable by everyone"
     ON public.room_members FOR SELECT
-    USING (
+    USING (true);
+
+CREATE POLICY "Users can join rooms based on privacy settings"
+    ON public.room_members FOR INSERT
+    WITH CHECK (
+        -- Room creators can add anyone to their rooms
+        (SELECT created_by FROM public.rooms WHERE id = room_id) = auth.uid()
+        OR
+        -- Users can join public rooms themselves
+        (auth.uid() = user_id AND (SELECT is_private FROM public.rooms WHERE id = room_id) = false)
+        OR
+        -- Room members can invite others to the room
         EXISTS (
             SELECT 1 FROM public.room_members AS rm
-            WHERE rm.room_id = room_members.room_id
+            WHERE rm.room_id = room_id
             AND rm.user_id = auth.uid()
         )
     );
 
-CREATE POLICY "Authenticated users can join rooms"
-    ON public.room_members FOR INSERT
-    WITH CHECK (auth.uid() = user_id);
-
-CREATE POLICY "Users can leave rooms"
+CREATE POLICY "Users can leave rooms and creators can remove members"
     ON public.room_members FOR DELETE
-    USING (auth.uid() = user_id);
+    USING (
+        -- Users can remove themselves (leave)
+        auth.uid() = user_id
+        OR
+        -- Room creators can remove anyone
+        (SELECT created_by FROM public.rooms WHERE id = room_id) = auth.uid()
+    );
 
 -- Create indexes for better performance
 CREATE INDEX IF NOT EXISTS idx_messages_room_id ON public.messages(room_id);

@@ -34,6 +34,9 @@ This is a **real-time chat application** built with Next.js 15 and Supabase. It 
 ```
 chat-app/
 ├── app/                        # Next.js App Router
+│   ├── api/rooms/             # API routes for room operations
+│   │   ├── create/route.ts    # Create room with password hashing
+│   │   └── verify-password/route.ts # Verify room password
 │   ├── auth/page.tsx          # Login/signup page (client component)
 │   ├── chat/page.tsx          # Main chat interface (client component)
 │   ├── layout.tsx             # Root layout with metadata
@@ -44,7 +47,10 @@ chat-app/
 │   ├── LogoutButton.tsx       # Handles sign out
 │   ├── MessageInput.tsx       # Message compose + send
 │   ├── MessageList.tsx        # Displays messages with auto-scroll
-│   └── RoomList.tsx           # Sidebar with rooms + create form
+│   ├── RoomList.tsx           # Sidebar with rooms + visual indicators
+│   ├── RoomCreationModal.tsx # Modal for creating rooms with privacy options
+│   ├── PasswordPromptModal.tsx # Password prompt for protected rooms
+│   └── MemberManagementModal.tsx # Add/remove room members
 │
 ├── lib/supabase/              # Supabase client configuration
 │   ├── client.ts              # Browser client (for 'use client' components)
@@ -76,6 +82,9 @@ chat-app/
    - `name` (TEXT)
    - `description` (TEXT, nullable)
    - `created_by` (UUID, references profiles)
+   - `is_private` (BOOLEAN, default false) - Join-restricted rooms
+   - `is_hidden` (BOOLEAN, default false) - Hidden from room list
+   - `password_hash` (TEXT, nullable) - bcrypt hash for password protection
    - `created_at`, `updated_at` (TIMESTAMPTZ)
 
 3. **messages**
@@ -95,9 +104,12 @@ chat-app/
 ### Row Level Security (RLS)
 
 - **Profiles**: Public read, users can insert/update their own
-- **Rooms**: Public read, authenticated users can create, creators can update/delete
+- **Rooms**: Filtered by `is_hidden` (hidden rooms only visible to members), authenticated users can create, creators can update/delete
 - **Messages**: Only visible to room members, members can insert, users can delete own
-- **Room Members**: Public read (corrected from recursive policy), users can join/leave
+- **Room Members**: Public read, users can join based on privacy settings:
+  - Public rooms (is_private = false): Anyone can join
+  - Room creators can always join their own rooms
+  - Private rooms: Only through member invitations
 
 **IMPORTANT NOTE**: The initial schema had a recursive RLS policy on `room_members` that caused infinite recursion. This was fixed by changing the SELECT policy to allow public read access:
 
@@ -165,7 +177,16 @@ Subscribes to all room changes (INSERT, UPDATE, DELETE) to keep room list synchr
 
 ✅ User authentication (email/password)
 ✅ User profiles with auto-creation
-✅ Create chat rooms
+✅ Create chat rooms with modal interface
+✅ **Room Privacy & Security:**
+  - Public/Private room settings (join-restricted)
+  - Hide rooms from list (invite-only visibility)
+  - Password protection with bcrypt hashing
+  - Visual indicators (🔒 lock icon, badges)
+✅ **Member Management:**
+  - Add/remove members by username (room creators only)
+  - Real-time member list updates
+  - Search users to invite
 ✅ Join rooms automatically
 ✅ Send/receive messages in real-time
 ✅ Multiple rooms support
@@ -235,7 +256,7 @@ return () => {
 - [ ] Rich text editor
 - [ ] Code syntax highlighting
 - [ ] @mentions
-- [ ] Room permissions/roles
+- [x] ~~Room permissions/roles~~ (Completed: Room privacy, passwords, member management)
 
 ## Development Commands
 
@@ -317,7 +338,159 @@ When adding features, test:
 
 ---
 
+## Recent Development Session (December 17, 2025 - Room Privacy & Security)
+
+### New Features Added:
+
+1. **Room Privacy System** ✅
+   - Public/Private room settings (join-restricted access)
+   - "Hide from room list" option (invite-only visibility)
+   - Password protection with bcrypt hashing (10 salt rounds)
+   - Visual indicators: 🔒 lock icon, "Private" and "Hidden" badges
+
+2. **Modal-Based UI** ✅
+   - RoomCreationModal: Replace inline form with modal dialog
+   - PasswordPromptModal: Prompt for password on join
+   - MemberManagementModal: Add/remove members by username
+
+3. **API Routes for Security** ✅
+   - `/api/rooms/create`: Server-side room creation with password hashing
+   - `/api/rooms/verify-password`: Password verification endpoint
+
+4. **Database Schema Updates** ✅
+   - Added `is_private` column to rooms table
+   - Added `is_hidden` column to rooms table
+   - Added `password_hash` column to rooms table
+
+5. **RLS Policy Updates** ✅
+   - Rooms SELECT: Filter hidden rooms (only visible to members)
+   - Room Members INSERT: Respect privacy settings, allow creators to join
+
+6. **Dependencies Added** ✅
+   - bcrypt (password hashing)
+   - @types/bcrypt (TypeScript types)
+
+### Files Modified:
+- `supabase/schema.sql` - Schema updates and RLS policies
+- `types/index.ts` - Updated Room interface
+- `types/database.types.ts` - Added new room columns
+- `components/RoomList.tsx` - Modal integration, visual indicators
+- `app/chat/page.tsx` - Room creation/selection with password checks
+- `package.json` - Added bcrypt dependency
+
+### Files Created:
+- `app/api/rooms/create/route.ts` - Room creation API
+- `app/api/rooms/verify-password/route.ts` - Password verification API
+- `components/RoomCreationModal.tsx` - Room creation modal
+- `components/PasswordPromptModal.tsx` - Password prompt modal
+- `components/MemberManagementModal.tsx` - Member management modal
+
+### Testing Completed:
+- ✅ Create private room with password (working)
+- ✅ Password verification on room join (working)
+- ⚠️  Hidden rooms initially failed (RLS policy missing creator join permission)
+- ✅ Fixed RLS policy to allow room creators to join their own rooms
+
+---
+
+## Recent Development Session (December 17, 2025 - RLS Policy Fixes & View Members)
+
+### Issues Fixed:
+
+1. **Hidden Room Creation Failure** ✅
+   - Issue: Creating hidden rooms violated row policies
+   - Root cause: Rooms SELECT policy didn't allow creators to see their own hidden rooms after creation
+   - The API successfully inserted the room but failed on `.select()` because the creator wasn't in `room_members` yet
+   - Fix: Updated rooms SELECT policy to show rooms to their creators
+   - File: `supabase/schema.sql:61-76`
+
+2. **Infinite Recursion in room_members Policy** ✅
+   - Issue: The `room_members` SELECT policy queried itself recursively
+   - This was documented as fixed in CLAUDE.md but not actually applied to schema.sql
+   - Fix: Changed policy to simple public read (`USING (true)`)
+   - File: `supabase/schema.sql:117-119`
+
+3. **Unable to Add Members** ✅
+   - Issue: Room creators couldn't add other users to rooms
+   - Root cause: INSERT policy required `auth.uid() = user_id` for ALL inserts
+   - This meant users could only add themselves, not others
+   - Fix: Restructured policy to allow:
+     - Room creators to add anyone to their rooms
+     - Users to join public rooms themselves
+     - Room members to invite others
+   - File: `supabase/schema.sql:121-136`
+
+4. **Unable to Remove Members** ✅
+   - Issue: Room creators couldn't remove members from their rooms
+   - Root cause: DELETE policy only allowed `auth.uid() = user_id` (self-removal only)
+   - Fix: Updated policy to allow room creators to remove anyone
+   - File: `supabase/schema.sql:138-146`
+
+### New Features Added:
+
+1. **View Members for Non-Creators** ✅
+   - Added `isCreator` prop to MemberManagementModal
+   - Modal shows different UI based on user role:
+     - Creators: "Manage Members" with add/remove functionality
+     - Members: "View Members" with read-only list
+   - Chat page now shows appropriate button for all room members
+   - Files modified:
+     - `components/MemberManagementModal.tsx` - Added view-only mode
+     - `app/chat/page.tsx` - Added View Members button for non-creators
+
+### RLS Policies Updated:
+
+**Rooms SELECT Policy** (schema.sql:61-76):
+```sql
+USING (
+    is_hidden = false OR
+    created_by = auth.uid() OR  -- NEW: Creators can see their rooms
+    EXISTS (SELECT 1 FROM room_members WHERE ...)
+)
+```
+
+**Room Members SELECT Policy** (schema.sql:117-119):
+```sql
+-- Changed from recursive check to simple public read
+USING (true)
+```
+
+**Room Members INSERT Policy** (schema.sql:121-136):
+```sql
+WITH CHECK (
+    -- NEW: Room creators can add anyone
+    (SELECT created_by FROM rooms WHERE id = room_id) = auth.uid() OR
+    -- Users can join public rooms themselves
+    (auth.uid() = user_id AND is_private = false) OR
+    -- Members can invite others
+    EXISTS (SELECT 1 FROM room_members WHERE ...)
+)
+```
+
+**Room Members DELETE Policy** (schema.sql:138-146):
+```sql
+USING (
+    auth.uid() = user_id OR  -- Users can leave
+    -- NEW: Creators can remove anyone
+    (SELECT created_by FROM rooms WHERE id = room_id) = auth.uid()
+)
+```
+
+### Testing Completed:
+- ✅ Create hidden rooms (now works correctly)
+- ✅ Add members to rooms (room creators can add anyone)
+- ✅ Remove members from rooms (room creators can remove anyone)
+- ✅ View members as non-creator (read-only mode)
+- ✅ All RLS policies working without infinite recursion
+
+### Key Learnings:
+- RLS policies on `room_members` need careful design to avoid infinite recursion
+- When using `.select()` after `.insert()`, ensure the SELECT policy allows seeing the newly created row
+- Separate INSERT conditions with OR instead of requiring all conditions with AND for flexible access control
+
+---
+
 **Last Updated**: December 17, 2025
 **Created By**: Claude (Anthropic)
 **Project Owner**: User
-**Current State**: Fully functional chat app with real-time messaging tested and working
+**Current State**: Fully functional chat app with real-time messaging, room privacy, passwords, and member management. All RLS policies working correctly.

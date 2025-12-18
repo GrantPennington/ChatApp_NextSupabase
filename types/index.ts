@@ -10,6 +10,10 @@ export interface Room {
   description?: string | null;
   created_by: string;
   created_at: string;
+  is_private: boolean;
+  is_hidden: boolean;
+  password_hash?: string | null;
+  has_password?: boolean;
 }
 
 export interface Message {

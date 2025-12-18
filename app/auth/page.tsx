@@ -40,8 +40,8 @@ export default function AuthPage() {
         if (error) throw error
         router.push('/chat')
       }
-    } catch (err: any) {
-      setError(err.message)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'An error occurred')
     } finally {
       setLoading(false)
     }

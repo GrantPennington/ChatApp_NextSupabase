@@ -8,6 +8,9 @@ import MessageList from '@/components/MessageList'
 import MessageInput from '@/components/MessageInput'
 import RoomList from '@/components/RoomList'
 import LogoutButton from '@/components/LogoutButton'
+import PasswordPromptModal from '@/components/PasswordPromptModal'
+import MemberManagementModal from '@/components/MemberManagementModal'
+import type { CreateRoomData } from '@/components/RoomCreationModal'
 
 export default function ChatPage() {
   const [user, setUser] = useState<User | null>(null)
@@ -15,6 +18,9 @@ export default function ChatPage() {
   const [currentRoom, setCurrentRoom] = useState<Room | null>(null)
   const [messages, setMessages] = useState<Message[]>([])
   const [loading, setLoading] = useState(true)
+  const [showPasswordPrompt, setShowPasswordPrompt] = useState(false)
+  const [passwordPromptRoom, setPasswordPromptRoom] = useState<Room | null>(null)
+  const [showMemberManagement, setShowMemberManagement] = useState(false)
   const router = useRouter()
   const supabase = createClient()
 
@@ -35,7 +41,7 @@ export default function ChatPage() {
         .from('profiles')
         .select('*')
         .eq('id', authUser.id)
-        .single()
+        .single() as { data: { id: string, username: string, avatar_url: string | null } | null }
 
       if (profile) {
         setUser({
@@ -57,10 +63,15 @@ export default function ChatPage() {
       const { data } = await supabase
         .from('rooms')
         .select('*')
-        .order('created_at', { ascending: false })
+        .order('created_at', { ascending: false }) as { data: Room[] | null }
 
       if (data) {
-        setRooms(data)
+        // Add has_password flag (computed from password_hash)
+        const roomsWithFlags = data.map(room => ({
+          ...room,
+          has_password: !!room.password_hash
+        }))
+        setRooms(roomsWithFlags)
       }
     }
 
@@ -75,11 +86,19 @@ export default function ChatPage() {
           { event: '*', schema: 'public', table: 'rooms' },
           (payload) => {
             if (payload.eventType === 'INSERT') {
-              setRooms((prev) => [payload.new as Room, ...prev])
+              const newRoom = {
+                ...(payload.new as Room),
+                has_password: !!(payload.new as Room).password_hash
+              }
+              setRooms((prev) => [newRoom, ...prev])
             } else if (payload.eventType === 'UPDATE') {
+              const updatedRoom = {
+                ...(payload.new as Room),
+                has_password: !!(payload.new as Room).password_hash
+              }
               setRooms((prev) =>
                 prev.map((room) =>
-                  room.id === payload.new.id ? (payload.new as Room) : room
+                  room.id === payload.new.id ? updatedRoom : room
                 )
               )
             } else if (payload.eventType === 'DELETE') {
@@ -118,7 +137,7 @@ export default function ChatPage() {
         const { error: joinError } = await supabase.from('room_members').insert({
           room_id: currentRoom.id,
           user_id: user.id,
-        })
+        } as never)
 
         if (joinError) {
           // If it's a duplicate key error (already a member), that's fine - continue
@@ -197,44 +216,102 @@ export default function ChatPage() {
     })
   }
 
-  const handleCreateRoom = async (name: string, description?: string) => {
+  const handleCreateRoom = async (data: CreateRoomData) => {
     if (!user) return
 
-    const { data, error: roomError } = await supabase
-      .from('rooms')
-      .insert({
-        name,
-        description,
-        created_by: user.id,
+    try {
+      // Call API route to create room with password hashing
+      const response = await fetch('/api/rooms/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
       })
-      .select()
-      .single()
 
-    if (roomError) return
+      const result = await response.json()
 
-    if (data) {
-      // Join the newly created room
+      if (!response.ok || result.error) {
+        throw new Error(result.error || 'Failed to create room')
+      }
+
+      // Auto-join the newly created room
       const { error: joinError } = await supabase.from('room_members').insert({
-        room_id: data.id,
+        room_id: result.data.id,
         user_id: user.id,
-      })
+      } as never)
 
       // If it's a duplicate key error, that's fine - continue
       if (joinError && joinError.code !== '23505') {
+        console.error('Error joining room:', joinError)
         return
       }
 
       // Small delay to ensure membership is recorded
       await new Promise(resolve => setTimeout(resolve, 100))
-      setCurrentRoom(data)
+
+      // Add has_password flag to the room
+      const roomWithFlag = {
+        ...result.data,
+        has_password: !!result.data.password_hash
+      }
+      setCurrentRoom(roomWithFlag)
+    } catch (error) {
+      console.error('Error creating room:', error)
+      alert(error instanceof Error ? error.message : 'Failed to create room')
     }
   }
 
-  const handleSelectRoom = (roomId: string) => {
+  const handleSelectRoom = async (roomId: string) => {
     const room = rooms.find((r) => r.id === roomId)
-    if (room) {
-      setCurrentRoom(room)
+    if (!room || !user) return
+
+    // Check if user is already a member
+    const { data: membership } = await supabase
+      .from('room_members')
+      .select('*')
+      .eq('room_id', roomId)
+      .eq('user_id', user.id)
+      .single()
+
+    // If room has password and user is not a member, show password prompt
+    if (!membership && room.has_password) {
+      setPasswordPromptRoom(room)
+      setShowPasswordPrompt(true)
+      return
     }
+
+    // Otherwise, set as current room
+    setCurrentRoom(room)
+  }
+
+  const handlePasswordSubmit = async (password: string): Promise<boolean> => {
+    if (!passwordPromptRoom) return false
+
+    try {
+      const response = await fetch('/api/rooms/verify-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ roomId: passwordPromptRoom.id, password }),
+      })
+
+      const { verified } = await response.json()
+
+      if (verified) {
+        setShowPasswordPrompt(false)
+        setCurrentRoom(passwordPromptRoom)
+        setPasswordPromptRoom(null)
+        return true
+      }
+
+      return false
+    } catch (error) {
+      console.error('Error verifying password:', error)
+      return false
+    }
+  }
+
+  const handlePasswordCancel = () => {
+    setShowPasswordPrompt(false)
+    setPasswordPromptRoom(null)
   }
 
   if (loading) {
@@ -247,6 +324,25 @@ export default function ChatPage() {
 
   return (
     <div className="h-screen flex flex-col">
+      {/* Modals */}
+      <PasswordPromptModal
+        isOpen={showPasswordPrompt}
+        roomName={passwordPromptRoom?.name || ''}
+        onSubmit={handlePasswordSubmit}
+        onCancel={handlePasswordCancel}
+      />
+
+      {currentRoom && user && (
+        <MemberManagementModal
+          isOpen={showMemberManagement}
+          roomId={currentRoom.id}
+          roomName={currentRoom.name}
+          currentUserId={user.id}
+          isCreator={user.id === currentRoom.created_by}
+          onClose={() => setShowMemberManagement(false)}
+        />
+      )}
+
       {/* Header */}
       <div className="bg-white dark:bg-gray-800 border-b dark:border-gray-700 p-4 flex items-center justify-between">
         <div>
@@ -273,12 +369,31 @@ export default function ChatPage() {
           {currentRoom ? (
             <>
               <div className="bg-white dark:bg-gray-800 border-b dark:border-gray-700 p-4">
-                <h2 className="text-xl font-semibold">{currentRoom.name}</h2>
-                {currentRoom.description && (
-                  <p className="text-sm text-gray-600 dark:text-gray-400">
-                    {currentRoom.description}
-                  </p>
-                )}
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-xl font-semibold">{currentRoom.name}</h2>
+                    {currentRoom.description && (
+                      <p className="text-sm text-gray-600 dark:text-gray-400">
+                        {currentRoom.description}
+                      </p>
+                    )}
+                  </div>
+                  {user?.id === currentRoom.created_by ? (
+                    <button
+                      onClick={() => setShowMemberManagement(true)}
+                      className="px-4 py-2 text-sm bg-blue-600 text-white rounded hover:bg-blue-700 transition-colors"
+                    >
+                      Manage Members
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => setShowMemberManagement(true)}
+                      className="px-4 py-2 text-sm bg-gray-600 text-white rounded hover:bg-gray-700 transition-colors"
+                    >
+                      View Members
+                    </button>
+                  )}
+                </div>
               </div>
               <MessageList messages={messages} currentUserId={user?.id || ''} />
               <MessageInput onSendMessage={handleSendMessage} />
